@@ -5,9 +5,9 @@ import { FecharMenu } from '@/components/FecharMenu';
 import { PerguntasIa } from '@/components/ZaroIa';
 import { getDb } from '@/db';
 import { addDias, brl, dataBr, numero } from '@/domain/dinheiro';
-import { DIVERGENCIAS, type Divergencia, REGRAS_SPLIT, simularSplit, VERSAO_REGRAS } from '@/domain/split-payment';
+import { DIVERGENCIAS, type Divergencia, REGRAS_SPLIT, simularCaixaAnual, simularSplit, VERSAO_REGRAS } from '@/domain/split-payment';
 import { exigirEmpresa, exigirUsuario, podeEditar } from '@/server/auth';
-import { dadosSplit } from '@/server/split-payment';
+import { baseCaixaAnual, dadosSplit } from '@/server/split-payment';
 import { conciliarAcao, confirmarAcao, desfazerAcao, importarAcao, sincronizarAcao } from './acoes';
 
 const ABAS: [string, string][] = [['visao', 'Visão geral'], ['operacoes', 'Operações'], ['segregados', 'Tributos segregados'], ['conciliacao', 'Conciliação'], ['simulador', 'Simulador'], ['divergencias', 'Divergências'], ['relatorios', 'Relatórios']];
@@ -174,7 +174,23 @@ export default async function Reforma({ searchParams }: { searchParams: Promise<
         });
       } catch (e) { erro = (e as Error).message; }
     }
+    const base = await baseCaixaAnual(await getDb(), emp, hoje);
+    const ano = Number(hoje.slice(0, 4)) + (hoje.slice(5, 7) === '12' ? 1 : 0);
+    const presumido = /presumido/i.test(emp.regime || '');
+    let caixa: ReturnType<typeof simularCaixaAnual> | null = null;
+    let erroCaixa = '';
+    if (sp.caFat) {
+      try {
+        caixa = simularCaixaAnual({
+          ano: Number(sp.caAno) || ano, faturamentoMensal: numero(sp.caFat), prazoDias: numero(sp.caPrazo || '0'), cbsPct: sp.caCbs ? numero(sp.caCbs) : null, ibsPct: sp.caIbs ? numero(sp.caIbs) : null,
+          comprasMensais: numero(sp.caCompras || '0'), mesesCredito: numero(sp.caMeses || '0'), pisCofinsPct: numero(sp.caPis || '0'), saldoInicial: numero(sp.caSaldo || '0'),
+        });
+      } catch (e) { erroCaixa = (e as Error).message; }
+    }
+    const fmtMes = (m: string) => `${['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'][Number(m.slice(5, 7)) - 1]}/${m.slice(2, 4)}`;
+    const nb = (n: number) => String(n).replace('.', ',');
     corpo = (
+      <>
       <div className="grade g2" style={{ alignItems: 'start' }}>
         <form className="card campos" action="/fiscal/reforma">
           <input type="hidden" name="aba" value="simulador" />
@@ -212,6 +228,60 @@ export default async function Reforma({ searchParams }: { searchParams: Promise<
           ) : !erro && <div className="vazio">Informe os dados e clique em Simular.</div>}
         </div>
       </div>
+      <form className="card campos" action="/fiscal/reforma" style={{ marginTop: 16 }} id="caixa-anual">
+        <input type="hidden" name="aba" value="simulador" />
+        <h2>Caixa de {Number(sp.caAno) || ano}: com e sem split payment <span className="tag ia">Simulação</span></h2>
+        <p className="pequeno mudo" style={{ margin: '0 0 8px' }}>Compara o mesmo ano nos dois jeitos de pagar IBS/CBS. <b>Sem split:</b> o cliente paga o valor mais o IBS/CBS, e a empresa recolhe o imposto (débito menos crédito) no mês seguinte. <b>Com split:</b> o banco retém o IBS/CBS no recebimento, e o crédito das compras volta depois. Vendas do ano anterior seguem com PIS/COFINS pago no mês seguinte.</p>
+        <div className="grade g4">
+          <div><label>Ano</label><input name="caAno" type="number" defaultValue={sp.caAno || String(ano)} /></div>
+          <div><label>Faturamento por mês (R$)</label><input name="caFat" inputMode="decimal" required defaultValue={sp.caFat ?? (base.faturamentoMensal ? nb(base.faturamentoMensal) : '')} /></div>
+          <div><label>Prazo médio de recebimento (dias)</label><input name="caPrazo" inputMode="numeric" defaultValue={sp.caPrazo ?? String(base.prazoDias ?? 30)} /></div>
+          <div><label>Compras com crédito por mês (R$)</label><input name="caCompras" inputMode="decimal" defaultValue={sp.caCompras ?? '0'} /></div>
+          <div><label>CBS (%)</label><input name="caCbs" inputMode="decimal" defaultValue={sp.caCbs ?? ''} placeholder="informe" /></div>
+          <div><label>IBS (%)</label><input name="caIbs" inputMode="decimal" defaultValue={sp.caIbs ?? ''} placeholder="informe" /></div>
+          <div><label>Meses até o crédito voltar (com split)</label><input name="caMeses" inputMode="numeric" defaultValue={sp.caMeses ?? '1'} /></div>
+          <div><label>PIS/COFINS de hoje (%)</label><input name="caPis" inputMode="decimal" defaultValue={sp.caPis ?? (presumido ? '3,65' : '')} placeholder="informe" /></div>
+          <div><label>Saldo em caixa no início (R$)</label><input name="caSaldo" inputMode="decimal" defaultValue={sp.caSaldo ?? '0'} /></div>
+        </div>
+        <div className="linha"><button className="btn primario" type="submit">Simular o ano</button></div>
+        <p className="pequeno mudo" style={{ margin: 0 }}>
+          {base.titulos ? `Faturamento e prazo sugeridos pelos ${base.titulos} título(s) a receber emitidos desde ${dataBr(base.desde)}. ` : 'Sem títulos a receber nos últimos 6 meses: informe o faturamento. '}
+          O ZARO não presume alíquota: informe CBS e IBS do ano (confira o regulamento e os benefícios da empresa, como os da Zona Franca). A data e a forma do split ainda dependem de regulamento.
+        </p>
+        {erroCaixa && <div className="aviso erro">{erroCaixa}</div>}
+        {caixa && (
+          <>
+            <div className="indicadores quatro" style={{ marginTop: 12 }}>
+              <div className="card"><div className="pequeno mudo">IBS/CBS das vendas por mês</div><b>{brl(caixa.debitoMensal)}</b></div>
+              <div className="card"><div className="pequeno mudo">Crédito das compras por mês</div><b>{brl(caixa.creditoMensal)}</b></div>
+              <div className="card"><div className="pequeno mudo">Maior aperto com split</div><b className={caixa.maiorAperto ? 'neg' : ''}>{caixa.maiorAperto ? `${brl(caixa.maiorAperto.valor)} em ${fmtMes(caixa.maiorAperto.mes)}` : 'nenhum'}</b></div>
+              <div className="card"><div className="pequeno mudo">Diferença no fim do ano</div><b className={caixa.meses[11].diferenca < 0 ? 'neg' : ''}>{brl(caixa.meses[11].diferenca)}</b></div>
+            </div>
+            <div className="tabela-wrap" style={{ marginTop: 12 }}><table className="compacta">
+              <thead>
+                <tr><th rowSpan={2}>Mês</th><th colSpan={4} style={{ textAlign: 'center' }}>Sem split payment</th><th colSpan={4} style={{ textAlign: 'center' }}>Com split payment</th><th rowSpan={2} className="num">Diferença acumulada</th></tr>
+                <tr><th className="num">Recebido</th><th className="num">Imposto pago</th><th className="num">Líquido</th><th className="num">Saldo</th><th className="num">Recebido</th><th className="num">Retido no banco</th><th className="num">Crédito devolvido</th><th className="num">Saldo</th></tr>
+              </thead>
+              <tbody>{caixa.meses.map((m) => (
+                <tr key={m.mes}>
+                  <td>{fmtMes(m.mes)}</td>
+                  <td className="num">{brl(m.semSplit.entrada)}</td>
+                  <td className="num">{brl(m.semSplit.imposto + m.semSplit.pisCofins - m.semSplit.restituicao)}</td>
+                  <td className="num">{brl(m.semSplit.liquido)}</td>
+                  <td className="num">{brl(m.semSplit.saldo)}</td>
+                  <td className="num">{brl(m.comSplit.entrada)}</td>
+                  <td className="num">{brl(m.comSplit.retido)}</td>
+                  <td className="num">{brl(m.comSplit.creditoDevolvido)}</td>
+                  <td className="num">{brl(m.comSplit.saldo)}</td>
+                  <td className={`num ${m.diferenca < 0 ? 'neg' : ''}`}>{brl(m.diferenca)}</td>
+                </tr>
+              ))}</tbody>
+            </table></div>
+            <div className="aviso" style={{ marginTop: 10 }}>No ano, o imposto é o mesmo nos dois cenários; o que muda é <b>quando</b> o dinheiro sai. A diferença negativa é o capital de giro que a empresa precisa ter a mais com o split. Em &quot;Imposto pago&quot;, o PIS/COFINS do ano anterior aparece no primeiro mês. Simulação: não comprova recolhimento nem segregação.</div>
+          </>
+        )}
+      </form>
+      </>
     );
   } else if (aba === 'divergencias') {
     const tipos = (Object.keys(DIVERGENCIAS) as Divergencia[]).filter((k) => r.porDivergencia[k]);

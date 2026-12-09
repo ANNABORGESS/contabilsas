@@ -196,3 +196,72 @@ export function lerRetornoPsp(csv: string) {
     return { linha: i + 2, data: data(v[col.data]), idTransacao: v[col.id], valorBruto: Math.abs(bruto), ibs: col.ibs >= 0 ? num(v[col.ibs]) : null, cbs: col.cbs >= 0 ? num(v[col.cbs]) : null, taxa: col.taxa >= 0 ? num(v[col.taxa]) : null, liquido: col.liquido >= 0 ? num(v[col.liquido]) : null, nf: col.nf >= 0 ? v[col.nf] || null : null, chave: col.chave >= 0 ? (v[col.chave] || '').replace(/\D/g, '') || null : null, evento };
   });
 }
+
+export interface EntradaCaixaAnual {
+  ano: number;
+  faturamentoMensal: number; // vendas por mês (bruto, sem IBS/CBS)
+  prazoDias: number; // prazo médio de recebimento
+  cbsPct: number | null;
+  ibsPct: number | null;
+  comprasMensais: number; // compras com direito a crédito de IBS/CBS
+  mesesCredito: number; // com split: meses até o crédito voltar ao caixa depois da apuração
+  pisCofinsPct: number; // PIS/COFINS do regime antigo (vendas do ano anterior, pagas no ano simulado)
+  saldoInicial: number;
+}
+
+/** Caixa de 12 meses com e sem split payment, no mesmo regime de IBS/CBS (não comprova nada; só simula prazos).
+ *  Sem split: o cliente paga o bruto + IBS/CBS; o imposto líquido (débito − crédito) sai no mês seguinte à venda.
+ *  Com split: o IBS/CBS da venda fica retido no recebimento; o crédito das compras volta depois de `mesesCredito`.
+ *  Vendas feitas antes do ano simulado seguem o regime antigo (PIS/COFINS no mês seguinte, sem retenção). */
+export function simularCaixaAnual(e: EntradaCaixaAnual) {
+  if (!(e.faturamentoMensal > 0)) throw new Error('Informe o faturamento mensal.');
+  if (e.ibsPct == null || e.cbsPct == null) throw new Error('Tributação não determinada: informe as alíquotas de IBS e CBS. O ZARO não presume alíquota.');
+  if (e.ibsPct < 0 || e.cbsPct < 0 || e.ibsPct + e.cbsPct >= 100 || e.prazoDias < 0 || e.comprasMensais < 0 || e.mesesCredito < 0 || e.pisCofinsPct < 0) throw new Error('Valores inválidos.');
+  const aliq = (e.ibsPct + e.cbsPct) / 100;
+  const atraso = Math.round(e.prazoDias / 30); // meses entre a venda e o recebimento
+  const mc = Math.floor(e.mesesCredito);
+  const debito = arred(e.faturamentoMensal * aliq);
+  const credito = arred(e.comprasMensais * aliq);
+  const novo = (m: number) => m >= 1; // venda feita no ano simulado (mês 1..12); m <= 0 é do ano anterior
+  const sobra = arred(Math.max(0, credito - debito)); // crédito maior que o débito: vira restituição
+  const pisCofins = arred((e.faturamentoMensal * e.pisCofinsPct) / 100);
+  let semAcum = e.saldoInicial;
+  let comAcum = e.saldoInicial;
+  const meses = Array.from({ length: 12 }, (_, i) => {
+    const m = i + 1;
+    const recebeNovo = novo(m - atraso); // a venda recebida agora já é do regime novo?
+    const apuradoNovo = novo(m - 1); // o mês apurado agora (mês anterior) já é do regime novo?
+    const devolveNovo = novo(m - 1 - mc); // o crédito que volta agora é de um mês do regime novo?
+    const pisAntigo = apuradoNovo ? 0 : pisCofins;
+    // sem split: o cliente paga valor + IBS/CBS; o imposto líquido sai no mês seguinte à venda
+    const sem = {
+      entrada: arred(e.faturamentoMensal + (recebeNovo ? debito : 0)),
+      imposto: apuradoNovo ? arred(Math.max(0, debito - credito)) : 0,
+      pisCofins: pisAntigo,
+      restituicao: devolveNovo ? sobra : 0,
+    };
+    // com split: o banco retém o IBS/CBS no recebimento; o crédito das compras volta depois
+    const com = {
+      entrada: e.faturamentoMensal,
+      retido: recebeNovo ? debito : 0,
+      pisCofins: pisAntigo,
+      creditoDevolvido: devolveNovo ? credito : 0,
+    };
+    const liqSem = arred(sem.entrada - sem.imposto - sem.pisCofins + sem.restituicao);
+    const liqCom = arred(com.entrada - com.pisCofins + com.creditoDevolvido);
+    semAcum = arred(semAcum + liqSem);
+    comAcum = arred(comAcum + liqCom);
+    return {
+      mes: `${e.ano}-${String(m).padStart(2, '0')}`,
+      semSplit: { ...sem, liquido: liqSem, saldo: semAcum },
+      comSplit: { ...com, liquido: liqCom, saldo: comAcum },
+      diferenca: arred(comAcum - semAcum),
+    };
+  });
+  const pior = meses.reduce((a, x) => (x.diferenca < a.diferenca ? x : a), meses[0]);
+  return {
+    meses, debitoMensal: debito, creditoMensal: credito, atrasoMeses: atraso,
+    totalSem: arred(meses.reduce((s, x) => s + x.semSplit.liquido, 0)), totalCom: arred(meses.reduce((s, x) => s + x.comSplit.liquido, 0)),
+    maiorAperto: pior.diferenca < 0 ? { mes: pior.mes, valor: pior.diferenca } : null,
+  };
+}

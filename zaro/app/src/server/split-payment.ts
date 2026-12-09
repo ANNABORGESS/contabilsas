@@ -181,3 +181,15 @@ export async function contextoSplit(db: Db, emp: Empresa, hoje: string) {
     `Projeção dos recebimentos (estimada pelos destaques das NFs; segregação real depende do PSP): ${d.projecao.map((p) => `${p.dias} dias: bruto ${brl(p.bruto)}, segregação estimada ${brl(p.segregacao)}, líquido ${brl(p.liquido)}, sem destaque ${brl(p.semDestaque)}`).join('; ')}.`,
   ].join('\n');
 }
+
+/** Base para a simulação anual: faturamento médio e prazo médio dos títulos a receber emitidos nos últimos 6 meses. */
+export async function baseCaixaAnual(db: Db, emp: Empresa, hoje: string) {
+  const desde = addDias(hoje, -183);
+  const tits = await db.select({ valor: schema.titulos.valor, emissao: schema.titulos.nfEmissao, venc: schema.titulos.venc, status: schema.titulos.status, retorno: schema.titulos.retorno })
+    .from(schema.titulos).where(and(eq(schema.titulos.empresaId, emp.id), eq(schema.titulos.tipo, 'receber')));
+  const ok = tits.filter((t) => t.emissao && t.emissao >= desde && t.emissao <= hoje && !t.retorno && !/cancel|retorno/i.test(t.status));
+  const total = ok.reduce((s, t) => s + t.valor, 0);
+  const comVenc = ok.filter((t) => t.venc);
+  const prazo = comVenc.length ? comVenc.reduce((s, t) => s + t.valor * Math.max(0, diasEntre(t.venc!, t.emissao!)), 0) / Math.max(0.01, comVenc.reduce((s, t) => s + t.valor, 0)) : null;
+  return { faturamentoMensal: arred(total / 6), prazoDias: prazo == null ? null : Math.round(prazo), titulos: ok.length, desde };
+}

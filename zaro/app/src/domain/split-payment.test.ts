@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { analisarOperacoes, divergenciasDe, lerRetornoPsp, type OperacaoSplit, projecaoSplit, resumoSplit, simularSplit } from './split-payment';
+import { analisarOperacoes, divergenciasDe, lerRetornoPsp, type OperacaoSplit, projecaoSplit, resumoSplit, simularCaixaAnual, simularSplit } from './split-payment';
 
 const op = (o: Partial<OperacaoSplit>): OperacaoSplit => ({
   id: 'x', evento: 'pagamento', data: '2026-10-10', competencia: '2026-10', nf: '3976', tituloId: 't1', valorDocumento: 1000, valorBruto: 1000,
@@ -64,5 +64,34 @@ describe('Split Payment', () => {
     expect(r[0]).toMatchObject({ data: '2026-11-10', idTransacao: 'TX1', valorBruto: 1000, ibs: 1, cbs: 9, taxa: 20, liquido: 970, nf: '3976', evento: 'pagamento' });
     expect(r[1]).toMatchObject({ evento: 'estorno', ibs: null, liquido: null });
     expect(() => lerRetornoPsp('a;b\n1;2')).toThrow(/colunas/);
+  });
+
+  it('caixa anual: com split o imposto sai antes, mas no ano o líquido é o mesmo', () => {
+    const base = { ano: 2027, faturamentoMensal: 100000, prazoDias: 30, cbsPct: 9, ibsPct: 1, comprasMensais: 40000, mesesCredito: 1, pisCofinsPct: 3.65, saldoInicial: 0 };
+    const s = simularCaixaAnual(base);
+    expect(s).toMatchObject({ debitoMensal: 10000, creditoMensal: 4000, atrasoMeses: 1 });
+    const [jan, fev, mar] = s.meses;
+    // janeiro: recebe venda de dezembro (regime antigo) e paga o PIS/COFINS de dezembro
+    expect(jan.semSplit).toMatchObject({ entrada: 100000, imposto: 0, pisCofins: 3650, liquido: 96350 });
+    expect(jan.comSplit).toMatchObject({ entrada: 100000, retido: 0, pisCofins: 3650, creditoDevolvido: 0, liquido: 96350 });
+    // fevereiro: sem split entra o IBS/CBS e paga o líquido de janeiro; com split o banco retém e o crédito ainda não voltou
+    expect(fev.semSplit).toMatchObject({ entrada: 110000, imposto: 6000, liquido: 104000 });
+    expect(fev.comSplit).toMatchObject({ entrada: 100000, retido: 10000, creditoDevolvido: 0, liquido: 100000 });
+    expect(fev.diferenca).toBe(-4000);
+    // março em diante: o crédito volta e a diferença para de crescer
+    expect(mar.comSplit.creditoDevolvido).toBe(4000);
+    expect(mar.diferenca).toBe(-4000);
+    expect(s.maiorAperto).toEqual({ mes: '2027-02', valor: -4000 });
+  });
+
+  it('caixa anual: crédito maior que débito vira restituição nos dois cenários', () => {
+    const s = simularCaixaAnual({ ano: 2027, faturamentoMensal: 10000, prazoDias: 0, cbsPct: 9, ibsPct: 1, comprasMensais: 15000, mesesCredito: 0, pisCofinsPct: 0, saldoInicial: 0 });
+    const ultimo = s.meses[11];
+    expect(ultimo.semSplit.restituicao).toBe(500);
+    expect(ultimo.semSplit.liquido).toBe(ultimo.comSplit.liquido);
+  });
+
+  it('caixa anual: sem alíquota informada não simula', () => {
+    expect(() => simularCaixaAnual({ ano: 2027, faturamentoMensal: 1000, prazoDias: 30, cbsPct: null, ibsPct: 1, comprasMensais: 0, mesesCredito: 1, pisCofinsPct: 0, saldoInicial: 0 })).toThrow(/não determinada/);
   });
 });
