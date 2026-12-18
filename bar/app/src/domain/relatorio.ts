@@ -38,7 +38,9 @@ function somar(mapa: Map<string, Linha>, chave: string, valor: number, quantidad
 
 const ordenar = (m: Map<string, Linha>) => [...m.values()].sort((a, b) => b.valorCentavos - a.valorCentavos || a.chave.localeCompare(b.chave));
 
-export function resumir(pedidos: PedidoRel[]) {
+export function resumir(todos: PedidoRel[]) {
+  // pedido ainda a pagar não é venda: entra quando o garçom cobra
+  const pedidos = todos.filter((p) => p.status !== 'aberto');
   const validos = pedidos.filter((p) => p.status === 'pago');
   const encerrados = pedidos.filter((p) => p.status !== 'pago');
   // o que vale de cada pedido depois dos itens cancelados um a um

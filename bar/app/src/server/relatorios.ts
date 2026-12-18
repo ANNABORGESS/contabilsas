@@ -38,13 +38,15 @@ export async function relatorio(db: Db, de: string, ate: string) {
  * Relatórios). O total do turno por forma de pagamento vem à parte.
  */
 export async function mesasDoTurno(db: Db, data: string) {
-  const [mesas, pedidos] = await Promise.all([
+  const [mesas, pedidos, aPagar] = await Promise.all([
     db.select().from(schema.mesas).where(eq(schema.mesas.ativa, true)).orderBy(schema.mesas.numero),
     listarPedidos(db, { de: data, ate: data, limite: 5000 }),
+    // enviados ao preparo e ainda sem pagamento: ficam na mesa até cobrar, de qualquer dia
+    listarPedidos(db, { status: 'aberto', limite: 500 }),
   ]);
   const pendente = (st: string) => st === 'novo' || st === 'preparando' || st === 'pronto';
   const pagos = pedidos.filter((p) => p.status === 'pago');
-  const abertos = pagos.filter((p) => p.preparos.some((x) => pendente(x.status)));
+  const abertos = [...aPagar, ...pagos.filter((p) => p.preparos.some((x) => pendente(x.status)))];
   const porFormaDe = (lista: typeof pagos) => {
     const r: Record<string, number> = {};
     for (const p of lista) for (const f of p.valendoPorForma) r[f.forma] = (r[f.forma] || 0) + f.valorCentavos;
@@ -66,7 +68,10 @@ export async function mesasDoTurno(db: Db, data: string) {
         clientes: [...new Set(conta.map((p) => p.cliente).filter((c): c is string => !!c))],
         emPreparo: prs.filter((x) => x.status === 'novo' || x.status === 'preparando').length,
         prontos: prs.filter((x) => x.status === 'pronto').length,
-        porForma: porFormaDe(conta),
+        porForma: porFormaDe(conta.filter((p) => p.status === 'pago')),
+        /** quanto falta cobrar (pedidos enviados sem pagamento) */
+        aPagarCentavos: conta.filter((p) => p.status === 'aberto').reduce((a, p) => a + p.liquidoCentavos, 0),
+        aPagar: conta.filter((p) => p.status === 'aberto').length,
       };
     }),
     turno: { totalCentavos: pagos.reduce((a, p) => a + p.liquidoCentavos, 0), porForma: porFormaDe(pagos) },
@@ -80,7 +85,7 @@ export async function visaoGeral(db: Db, data: string) {
       .select({ setor: schema.preparos.setor, status: schema.preparos.status, n: sql<number>`count(*)::int` })
       .from(schema.preparos)
       .innerJoin(schema.pedidos, eq(schema.pedidos.id, schema.preparos.pedidoId))
-      .where(and(inArray(schema.preparos.status, ['novo', 'preparando', 'pronto']), eq(schema.pedidos.status, 'pago')))
+      .where(and(inArray(schema.preparos.status, ['novo', 'preparando', 'pronto']), inArray(schema.pedidos.status, ['pago', 'aberto'])))
       .groupBy(schema.preparos.setor, schema.preparos.status),
     db.select({ n: sql<number>`count(*)::int` }).from(schema.solicitacoes).where(eq(schema.solicitacoes.status, 'pendente')),
   ]);

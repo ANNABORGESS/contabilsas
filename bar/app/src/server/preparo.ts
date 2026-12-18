@@ -4,7 +4,7 @@ import { nomeLocal } from '@/domain/mesas';
 import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { Db } from '@/db';
 import { schema } from '@/db';
-import { NOME_SETOR, type Setor } from '@/domain/pedido';
+import { NOME_SETOR, pedidoAtivo, type Setor } from '@/domain/pedido';
 import { NOME_STATUS, ehStatusPreparo, podeMudarStatus, type StatusPreparo } from '@/domain/preparo';
 import type { Usuario } from './auth';
 import { ErroRegra } from './erros';
@@ -30,7 +30,7 @@ export async function painelSetor(db: Db, setor: Setor) {
     .innerJoin(schema.pedidos, eq(schema.pedidos.id, schema.preparos.pedidoId))
     .innerJoin(schema.mesas, eq(schema.mesas.id, schema.pedidos.mesaId))
     .innerJoin(schema.usuarios, eq(schema.usuarios.id, schema.pedidos.garcomId))
-    .where(and(eq(schema.preparos.setor, setor), inArray(schema.preparos.status, ['novo', 'preparando', 'pronto']), eq(schema.pedidos.status, 'pago')))
+    .where(and(eq(schema.preparos.setor, setor), inArray(schema.preparos.status, ['novo', 'preparando', 'pronto']), inArray(schema.pedidos.status, ['pago', 'aberto'])))
     .orderBy(asc(schema.preparos.criadoEm));
   const ids = lista.map((p) => p.pedidoId);
   const itens = ids.length
@@ -74,7 +74,7 @@ export async function mudarStatus(db: Db, u: Usuario, preparoId: string, para: u
   if (!atual) throw new ErroRegra('Preparo não encontrado.', 404);
   const de = atual.preparo.status as StatusPreparo;
   const setor = atual.preparo.setor as Setor;
-  if (atual.statusPedido !== 'pago') throw new ErroRegra('Este pedido foi cancelado.', 409);
+  if (!pedidoAtivo(atual.statusPedido)) throw new ErroRegra('Este pedido foi cancelado.', 409);
   if (de === para) return; // toque repetido: nada a fazer
   if (!podeMudarStatus(de, para, u.papel, setor)) throw new ErroRegra(`Não é possível passar de "${NOME_STATUS[de]}" para "${NOME_STATUS[para]}".`, 409);
   const agora = new Date();
@@ -130,7 +130,7 @@ export async function finalizarPedido(db: Db, u: Usuario, pedidoId: string) {
     .innerJoin(schema.mesas, eq(schema.mesas.id, schema.pedidos.mesaId))
     .where(eq(schema.pedidos.id, pedidoId));
   if (!p) throw new ErroRegra('Pedido não encontrado.', 404);
-  if (p.status !== 'pago') throw new ErroRegra('Este pedido foi cancelado.', 409);
+  if (!pedidoAtivo(p.status)) throw new ErroRegra('Este pedido foi cancelado.', 409);
   const agora = new Date();
   return db.transaction(async (tx) => {
     const abertos = await tx
@@ -161,7 +161,7 @@ export async function finalizarMesa(db: Db, u: Usuario, mesaId: string, data: st
     .selectDistinct({ id: schema.pedidos.id })
     .from(schema.pedidos)
     .innerJoin(schema.preparos, eq(schema.preparos.pedidoId, schema.pedidos.id))
-    .where(and(eq(schema.pedidos.mesaId, mesaId), eq(schema.pedidos.dataOperacional, data), eq(schema.pedidos.status, 'pago'), inArray(schema.preparos.status, ['novo', 'preparando', 'pronto'])));
+    .where(and(eq(schema.pedidos.mesaId, mesaId), eq(schema.pedidos.dataOperacional, data), inArray(schema.pedidos.status, ['pago', 'aberto']), inArray(schema.preparos.status, ['novo', 'preparando', 'pronto'])));
   for (const p of abertos) await finalizarPedido(db, u, p.id);
   return { pedidos: abertos.length };
 }

@@ -27,7 +27,7 @@ export function validarMotivo(motivo: unknown): string {
 /** Só o administrador encerra; o pedido precisa estar pago (não encerrado antes). */
 export function conferirEncerramento(papel: string, statusPedido: string) {
   if (!tem(papel, 'autorizar')) throw new ErroCancelamento('Cancelamentos e estornos precisam de autorização do administrador ou do gerente.');
-  if (statusPedido !== 'pago') throw new ErroCancelamento('Este pedido já foi cancelado ou estornado.');
+  if (statusPedido !== 'pago' && statusPedido !== 'aberto') throw new ErroCancelamento('Este pedido já foi cancelado ou estornado.');
 }
 
 /** Cancelar parte do pedido: o administrador escolhe o item e quantas unidades (das que ainda valem). */

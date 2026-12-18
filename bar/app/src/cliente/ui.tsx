@@ -59,7 +59,7 @@ export function ChipPreparo({ setor, status }: { setor: string; status: string }
   );
 }
 
-const NOME_PEDIDO: Record<string, string> = { pago: 'Pago', cancelado: 'Cancelado', estornado: 'Estornado' };
+const NOME_PEDIDO: Record<string, string> = { pago: 'Pago', aberto: 'A pagar', cancelado: 'Cancelado', estornado: 'Estornado' };
 export function ChipPedido({ status }: { status: string }) {
   return <span className={`chip ped-${status}`}>{NOME_PEDIDO[status] || status}</span>;
 }

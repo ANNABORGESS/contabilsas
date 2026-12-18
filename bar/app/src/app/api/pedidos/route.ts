@@ -12,13 +12,17 @@ export const GET = rota(['garcom'], async ({ db, u, req }) => {
   const ate = admin && dataValida(q.get('ate')) ? q.get('ate')! : de;
   const uuid = (s: string | null) => (s && /^[0-9a-f-]{36}$/i.test(s) ? s : undefined);
   const status = q.get('status');
-  const pedidos = await listarPedidos(db, {
-    de,
-    ate,
+  const filtro = {
     mesaId: uuid(q.get('mesa')),
     garcomId: q.get('meus') === '1' ? u.id : admin ? uuid(q.get('garcom')) : undefined,
-    status: status && ['pago', 'cancelado', 'estornado'].includes(status) ? status : undefined,
-  });
+  };
+  const pedidos = await listarPedidos(db, { de, ate, ...filtro, status: status && ['pago', 'aberto', 'cancelado', 'estornado'].includes(status) ? status : undefined });
+  // pedidos a pagar de dias anteriores continuam aparecendo até alguém cobrar
+  if (!status || status === 'aberto') {
+    const ids = new Set(pedidos.map((p) => p.id));
+    const antigos = (await listarPedidos(db, { ...filtro, status: 'aberto', limite: 200 })).filter((p) => !ids.has(p.id));
+    pedidos.unshift(...antigos);
+  }
   return { de, ate, pedidos };
 });
 

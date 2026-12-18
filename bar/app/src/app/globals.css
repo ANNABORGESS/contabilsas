@@ -4896,3 +4896,38 @@ button {
   color: #5a3a24 !important;
   border: 1px solid #e2cba8;
 }
+
+/* ---------- pedido enviado ao preparo e ainda a pagar ---------- */
+.chip.a-pagar,
+.chip.ped-aberto {
+  background: #fbe7c6;
+  color: #6b3a10;
+  border: 1px solid #e0b878;
+  font-weight: 700;
+}
+.btn.enviar-depois {
+  margin-top: 8px;
+  background: transparent;
+  border: 1.5px solid currentColor;
+}
+.cartao.cobrar-depois {
+  display: grid;
+  gap: 8px;
+  border: 1.5px solid #e0b878;
+  background: #fdf4e6;
+  color: #3d2618;
+}
+.cartao.cobrar-depois .fraco {
+  color: #6b4a33;
+}
+.barra-acao > div.barra-dupla {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.barra-acao > div.barra-dupla .btn.enviar-depois {
+  margin-top: 0;
+}
+.app-garcom:has(.barra-dupla) .corpo-garcom {
+  padding-bottom: 170px;
+}

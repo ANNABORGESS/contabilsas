@@ -37,7 +37,7 @@ export function DetalhePedidoAdmin({ id, fechar }: { id: string; fechar: () => v
   const [ocupado, setOcupado] = useState(false);
   const [itemCancelar, setItemCancelar] = useState<DetalhePedido['itens'][number] | null>(null);
   const p = dados?.pedido;
-  const vaiSerEstorno = p?.preparos.some((x) => x.status !== 'novo' && x.status !== 'cancelado');
+  const vaiSerEstorno = p?.status !== 'aberto' && p?.preparos.some((x) => x.status !== 'novo' && x.status !== 'cancelado');
 
   async function finalizar() {
     setOcupado(true);
@@ -111,7 +111,7 @@ export function DetalhePedidoAdmin({ id, fechar }: { id: string; fechar: () => v
                 <th className="direita">Qtd.</th>
                 <th className="direita">Unit.</th>
                 <th className="direita">Subtotal</th>
-                {p.status === 'pago' && <th className="nao-imprimir"></th>}
+                {(p.status === 'pago' || p.status === 'aberto') && <th className="nao-imprimir"></th>}
               </tr>
             </thead>
             <tbody>
@@ -130,7 +130,7 @@ export function DetalhePedidoAdmin({ id, fechar }: { id: string; fechar: () => v
                   <td className="direita num">{i.quantidade}</td>
                   <td className="direita num">{reais(i.precoCentavos)}</td>
                   <td className="direita num">{reais(i.subtotalCentavos)}</td>
-                  {p.status === 'pago' && (
+                  {(p.status === 'pago' || p.status === 'aberto') && (
                     <td className="direita nao-imprimir">
                       {i.quantidade > i.quantidadeCancelada && (
                         <button className="btn pequeno contorno-perigo" onClick={() => setItemCancelar(i)}>
@@ -149,7 +149,7 @@ export function DetalhePedidoAdmin({ id, fechar }: { id: string; fechar: () => v
               )}
               <tr>
                 <td colSpan={4}>
-                  <b>Total pago</b>
+                  <b>{p.status === 'aberto' ? 'Total a pagar (ainda não cobrado)' : 'Total pago'}</b>
                 </td>
                 <td className="direita num">
                   <b>{reais(p.totalCentavos)}</b>
@@ -184,21 +184,22 @@ export function DetalhePedidoAdmin({ id, fechar }: { id: string; fechar: () => v
               <ChipPreparo key={x.id} setor={x.setor} status={x.status} />
             ))}
           </div>
-          {p.status !== 'pago' && (
+          {p.status === 'aberto' && <Aviso tipo="alerta">💳 Pedido enviado para o preparo sem pagamento. O garçom cobra pelo celular (abre o pedido e toca em Cobrar).</Aviso>}
+          {p.status !== 'pago' && p.status !== 'aberto' && (
             <Aviso tipo="erro">
               {p.status === 'cancelado' ? 'Cancelado' : 'Estornado'} em {dataHora(p.encerradoEm)} por {p.encerradoPor}. Motivo: {p.motivoEncerramento}
             </Aviso>
           )}
           {p.solicitacaoPendente && <Aviso tipo="alerta">Há uma solicitação de cancelamento pendente para este pedido.</Aviso>}
           {msg && <Aviso tipo={msg.tipo}>{msg.texto}</Aviso>}
-          {p.status === 'pago' && p.preparos.some((x) => ['novo', 'preparando', 'pronto'].includes(x.status)) && (
+          {(p.status === 'pago' || p.status === 'aberto') && p.preparos.some((x) => ['novo', 'preparando', 'pronto'].includes(x.status)) && (
             <button className="btn sucesso grande bloco" disabled={ocupado} onClick={finalizar}>
               ✓ Finalizar pedido (entregue)
             </button>
           )}
-          {p.status === 'pago' && !encerrar && (
+          {(p.status === 'pago' || p.status === 'aberto') && !encerrar && (
             <button className="btn contorno-perigo" onClick={() => setEncerrar(true)}>
-              {vaiSerEstorno ? 'Estornar pedido' : 'Cancelar pedido'}
+              {vaiSerEstorno && p.status !== 'aberto' ? 'Estornar pedido' : 'Cancelar pedido'}
             </button>
           )}
           {encerrar && (

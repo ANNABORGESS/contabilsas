@@ -38,6 +38,8 @@ interface MesaTurno {
   emPreparo: number;
   prontos: number;
   abertos: number;
+  aPagar?: number;
+  aPagarCentavos?: number;
 }
 interface Pronto {
   id: string;
@@ -396,11 +398,12 @@ export default function AppGarcom({ usuario }: { usuario: { id: string; nome: st
           <div className="corpo-garcom">
             <div className="sucesso-envio">
               <div className="icone">✓</div>
-              <h1>Pedido #{p.numero} registrado</h1>
+              <h1>Pedido #{p.numero} {p.status === 'aberto' ? 'enviado' : 'registrado'}</h1>
               <p className="mudo">
                 {nomeLocal(p.mesa)}
                 {p.cliente && ` · ${p.cliente}`} · {reais(p.totalCentavos)} · {nomeForma(p.formaPagamento)}
               </p>
+              {p.status === 'aberto' && <Aviso tipo="alerta">💳 Falta cobrar {reais(p.totalCentavos)}. Para cobrar, toque na mesa ou abra o pedido em Pedidos.</Aviso>}
               {tela.duplicado && <Aviso tipo="info">Este pagamento já estava registrado. Nenhum pedido novo foi criado.</Aviso>}
               <div className="fila" style={{ justifyContent: 'center' }}>
                 {p.preparos.map((x) =>
@@ -481,6 +484,7 @@ export default function AppGarcom({ usuario }: { usuario: { id: string; nome: st
                         {rascunho > 0 && <span className="chip" style={{ color: 'var(--marca)' }}>Rascunho: {rascunho}</span>}
                         {m.emPreparo > 0 && <span className="chip st-preparando">Em andamento {m.emPreparo}</span>}
                         {m.prontos > 0 && <span className="chip st-pronto">Pronto {m.prontos}</span>}
+                        {(m.aPagar ?? 0) > 0 && <span className="chip a-pagar">💳 A pagar {reais(m.aPagarCentavos ?? 0)}</span>}
                       </span>
                     </button>
                   );
@@ -1033,8 +1037,8 @@ function TelaPagamento({ tentativa, atualizar, voltar, enviado }: { tentativa: T
   const [falhouRede, setFalhouRede] = useState(false);
   const travado = useRef(false);
 
-  async function enviar() {
-    if (travado.current || !pagamentoOk) return; // impede toque duplo
+  async function enviar(depois = false) {
+    if (travado.current || (!depois && !pagamentoOk)) return; // impede toque duplo
     travado.current = true;
     setEnviando(true);
     setErro('');
@@ -1045,8 +1049,9 @@ function TelaPagamento({ tentativa, atualizar, voltar, enviado }: { tentativa: T
         // unidades de verdade: no combo da promoção cada linha leva várias (o servidor remonta o combo)
         itens: previa.linhas.filter((l) => !l.comboId).map((l) => ({ produtoId: l.produtoId, quantidade: l.quantidade * (l.unidades ?? 1), balde: l.balde })),
         combos: tentativa.combos ?? [],
-        formaPagamento: dividindo ? null : forma,
-        pagamentos: dividindo ? partes!.map((x) => ({ forma: x.forma, valorCentavos: x.valor, pessoa: x.pessoa })) : undefined,
+        formaPagamento: depois || dividindo ? null : forma,
+        pagamentos: !depois && dividindo ? partes!.map((x) => ({ forma: x.forma, valorCentavos: x.valor, pessoa: x.pessoa })) : undefined,
+        pagarDepois: depois,
         totalCobradoCentavos: previa.totalCentavos,
         taxaServico: taxa > 0,
         precosCobrados: previa.linhas.filter((l) => !l.comboId).map((l) => ({ produtoId: l.produtoId, precoCentavos: l.precoCentavos, promocaoId: l.promocaoId ?? null })),
@@ -1216,10 +1221,10 @@ function TelaPagamento({ tentativa, atualizar, voltar, enviado }: { tentativa: T
             {falhouRede && <div style={{ marginTop: 6, color: 'var(--texto)' }}>Pode tentar de novo com segurança: o mesmo pagamento não vira dois pedidos.</div>}
           </Aviso>
         )}
-        <Aviso tipo="info">O pedido só vai para a cozinha e o bar depois que você confirmar o pagamento aprovado.</Aviso>
+        <Aviso tipo="info">Cobre agora e confirme, ou toque em <b>Enviar e cobrar depois</b>: o pedido vai na hora para a cozinha e o bar e fica <b>A pagar</b> na mesa.</Aviso>
       </main>
       <div className="barra-acao">
-        <div>
+        <div className="barra-dupla">
           <button className="btn sucesso grande bloco" disabled={!pagamentoOk || enviando || (noBalcao && !nomeOk)} onClick={() => setConfirmar(true)}>
             {enviando
               ? 'Registrando…'
@@ -1232,6 +1237,9 @@ function TelaPagamento({ tentativa, atualizar, voltar, enviado }: { tentativa: T
                       ? 'As partes precisam fechar o total'
                       : 'Escolha a forma de cada parte'
                     : 'Pagamento confirmado'}
+          </button>
+          <button className="btn grande bloco enviar-depois" disabled={enviando || (noBalcao && !nomeOk)} onClick={() => void enviar(true)}>
+            {enviando ? 'Enviando…' : '📤 Enviar e cobrar depois'}
           </button>
         </div>
       </div>
@@ -1260,7 +1268,7 @@ function TelaPagamento({ tentativa, atualizar, voltar, enviado }: { tentativa: T
             .
           </p>
           <p className="fraco">Registro manual seu, com data e hora. Não é conferência com o banco ou a adquirente.</p>
-          <button className="btn sucesso grande bloco" disabled={enviando} onClick={enviar}>
+          <button className="btn sucesso grande bloco" disabled={enviando} onClick={() => void enviar()}>
             {enviando ? 'Registrando…' : 'Sim, pagamento aprovado'}
           </button>
           <button className="btn grande bloco" disabled={enviando} onClick={() => setConfirmar(false)}>
@@ -1303,7 +1311,7 @@ function ListaPedidos({ usuarioId, abrir }: { usuarioId: string; abrir: (id: str
             {p.garcomId !== usuarioId && ` · ${p.garcom}`}
           </div>
           <div className="fila">
-            {p.status === 'pago' && p.preparos.map((x) => <ChipPreparo key={x.id} setor={x.setor} status={x.status} />)}
+            {(p.status === 'pago' || p.status === 'aberto') && p.preparos.map((x) => <ChipPreparo key={x.id} setor={x.setor} status={x.status} />)}
             {p.solicitacaoPendente && <span className="chip st-preparando">Cancelamento solicitado</span>}
           </div>
         </button>
@@ -1364,13 +1372,15 @@ function Detalhes({ chave, fechar, abrir, usuarioId }: { chave: string; fechar: 
 function HistoricoMesa({ mesaId, fechar, abrir }: { mesaId: string; fechar: () => void; abrir: (id: string) => void }) {
   const { dados } = useDados<{ pedidos: PedidoLista[] }>(`/api/pedidos?mesa=${mesaId}`);
   // só a conta atual: pedidos ainda na cozinha ou no bar (mesa finalizada fica limpa)
-  const conta = (dados?.pedidos || []).filter((p) => p.status === 'pago' && p.preparos.some((x) => ['novo', 'preparando', 'pronto'].includes(x.status)));
+  const conta = (dados?.pedidos || []).filter((p) => p.status === 'aberto' || (p.status === 'pago' && p.preparos.some((x) => ['novo', 'preparando', 'pronto'].includes(x.status))));
+  const aPagar = conta.filter((p) => p.status === 'aberto').reduce((a, p) => a + p.liquidoCentavos, 0);
   return (
     <Modal titulo={`${dados?.pedidos[0] ? nomeLocal(dados.pedidos[0].mesa) : 'Mesa'} · conta atual`} aoFechar={fechar}>
       <div className="fila entre">
         <span className="mudo">{conta.length} pedido(s) em aberto</span>
         <b className="num">{reais(conta.reduce((a, p) => a + p.liquidoCentavos, 0))}</b>
       </div>
+      {aPagar > 0 && <Aviso tipo="alerta">💳 Falta cobrar {reais(aPagar)}. Abra cada pedido A pagar e toque em Cobrar.</Aviso>}
       {conta.map((p) => (
         <button key={p.id} className="pedido-cartao" onClick={() => abrir(p.id)}>
           <div className="fila entre">
@@ -1378,7 +1388,7 @@ function HistoricoMesa({ mesaId, fechar, abrir }: { mesaId: string; fechar: () =
               #{p.numero} · {hora(p.pagoEm)}
               {p.cliente && ` · ${p.cliente}`}
             </b>
-            <ChipSituacao s={p.situacao} />
+            {p.status === 'aberto' ? <ChipPedido status="aberto" /> : <ChipSituacao s={p.situacao} />}
           </div>
           <div className="fraco">{p.itens.map(textoItem).join(', ')}</div>
           <div className="fraco">
@@ -1397,7 +1407,24 @@ function DetalhePedidoModal({ id, fechar, usuarioId }: { id: string; fechar: () 
   const [motivo, setMotivo] = useState('');
   const [msg, setMsg] = useState<{ tipo: 'ok' | 'erro'; texto: string } | null>(null);
   const [ocupado, setOcupado] = useState(false);
+  const [formaCobrar, setFormaCobrar] = useState<FormaPagamento | null>(null);
+  const [confirmarCobranca, setConfirmarCobranca] = useState(false);
   const p = dados?.pedido;
+  const aPagarCentavos = p ? p.totalCentavos - p.itensCanceladosCentavos : 0;
+
+  async function cobrar() {
+    if (!formaCobrar || ocupado) return;
+    setOcupado(true);
+    try {
+      await api(`/api/pedidos/${id}/pagar`, 'POST', { formaPagamento: formaCobrar });
+      setMsg({ tipo: 'ok', texto: `Pagamento de ${reais(aPagarCentavos)} no ${NOME_FORMA[formaCobrar]} registrado.` });
+      setConfirmarCobranca(false);
+    } catch (e) {
+      setMsg({ tipo: 'erro', texto: (e as Error).message });
+    } finally {
+      setOcupado(false);
+    }
+  }
 
   async function entregar(preparoId: string) {
     setOcupado(true);
@@ -1413,7 +1440,7 @@ function DetalhePedidoModal({ id, fechar, usuarioId }: { id: string; fechar: () 
     setOcupado(true);
     try {
       const r = await api<{ feito: boolean }>(`/api/pedidos/${id}/cancelamento`, 'POST', { motivo });
-      setMsg({ tipo: 'ok', texto: r.feito ? 'Pedido cancelado. Devolva o valor na maquininha.' : 'Solicitação enviada ao administrador.' });
+      setMsg({ tipo: 'ok', texto: r.feito ? (p?.status === 'aberto' ? 'Pedido cancelado (não tinha sido pago).' : 'Pedido cancelado. Devolva o valor na maquininha.') : 'Solicitação enviada ao administrador.' });
       setCancelar(false);
     } catch (e) {
       setMsg({ tipo: 'erro', texto: (e as Error).message });
@@ -1446,12 +1473,42 @@ function DetalhePedidoModal({ id, fechar, usuarioId }: { id: string; fechar: () 
               </div>
             ))}
             <div style={{ fontWeight: 800, borderTop: '1px solid var(--borda)', paddingTop: 6 }}>
-              <span>Total pago</span>
+              <span>{p.status === 'aberto' ? 'Total a pagar' : 'Total pago'}</span>
               <span className="num">{reais(p.totalCentavos)}</span>
             </div>
           </div>
           {p.observacao && <Aviso tipo="alerta">Obs.: {p.observacao}</Aviso>}
-          {p.status === 'pago' &&
+          {p.status === 'aberto' && (
+            <div className="cartao cobrar-depois">
+              <b>💳 Cobrar {reais(aPagarCentavos)}</b>
+              <span className="fraco">Pedido enviado sem pagamento. Receba na maquininha e confirme.</span>
+              <div className="formas">
+                {FORMAS_PAGAMENTO.map((f) => (
+                  <button key={f} className={formaCobrar === f ? 'ativo' : ''} onClick={() => setFormaCobrar(f)} disabled={ocupado}>
+                    {NOME_FORMA[f]}
+                  </button>
+                ))}
+              </div>
+              {!confirmarCobranca ? (
+                <button className="btn sucesso grande bloco" disabled={!formaCobrar || ocupado} onClick={() => setConfirmarCobranca(true)}>
+                  {formaCobrar ? 'Pagamento confirmado' : 'Escolha a forma de pagamento'}
+                </button>
+              ) : (
+                <>
+                  <p>
+                    A maquininha aprovou <b>{reais(aPagarCentavos)}</b> no <b>{NOME_FORMA[formaCobrar!]}</b>?
+                  </p>
+                  <button className="btn sucesso grande bloco" disabled={ocupado} onClick={() => void cobrar()}>
+                    {ocupado ? 'Registrando…' : 'Sim, pagamento aprovado'}
+                  </button>
+                  <button className="btn bloco" disabled={ocupado} onClick={() => setConfirmarCobranca(false)}>
+                    Ainda não
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+          {(p.status === 'pago' || p.status === 'aberto') &&
             p.preparos.map((x) => (
               <div key={x.id} className="fila entre">
                 <ChipPreparo setor={x.setor} status={x.status} />
@@ -1462,13 +1519,13 @@ function DetalhePedidoModal({ id, fechar, usuarioId }: { id: string; fechar: () 
                 )}
               </div>
             ))}
-          {p.status !== 'pago' && (
+          {p.status !== 'pago' && p.status !== 'aberto' && (
             <Aviso tipo="erro">
               {p.status === 'cancelado' ? 'Cancelado' : 'Estornado'} por {p.encerradoPor}: {p.motivoEncerramento}
             </Aviso>
           )}
           {msg && <Aviso tipo={msg.tipo}>{msg.texto}</Aviso>}
-          {p.status === 'pago' && !p.solicitacaoPendente && !cancelar && (
+          {(p.status === 'pago' || p.status === 'aberto') && !p.solicitacaoPendente && !cancelar && (
             <button className="btn contorno-perigo" onClick={() => setCancelar(true)}>
               Pedir cancelamento ao administrador
             </button>

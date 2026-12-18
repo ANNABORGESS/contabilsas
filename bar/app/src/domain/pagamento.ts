@@ -34,7 +34,7 @@ export function formaDoPedido(partes: { forma: string }[]): string {
 }
 
 export function nomeForma(f: string): string {
-  return f === 'dividido' ? 'Dividido' : (NOME_FORMA[f as FormaPagamento] ?? f);
+  return f === 'dividido' ? 'Dividido' : f === 'a_pagar' ? 'A pagar' : (NOME_FORMA[f as FormaPagamento] ?? f);
 }
 
 /** Divide o total igualmente em n partes (os centavos que sobram vão para as primeiras). */

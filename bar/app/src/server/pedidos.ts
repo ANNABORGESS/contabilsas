@@ -6,7 +6,7 @@ import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Db } from '@/db';
 import { schema } from '@/db';
 import { reais } from '@/domain/dinheiro';
-import { ErroPedido, NOME_FORMA, NOME_SETOR, aplicarPrecosCobrados, chaveValida, ehFormaPagamento, juntarCombos, montarPedido, type ItemSolicitado } from '@/domain/pedido';
+import { A_PAGAR, ErroPedido, NOME_FORMA, pedidoAtivo, NOME_SETOR, aplicarPrecosCobrados, chaveValida, ehFormaPagamento, juntarCombos, montarPedido, type ItemSolicitado } from '@/domain/pedido';
 import { situacaoPedido, type StatusPreparo } from '@/domain/preparo';
 import { dataOperacional } from '@/domain/turno';
 import { FUSO, VIRADA } from './config';
@@ -98,6 +98,8 @@ export interface Confirmacao {
   combos?: unknown;
   /** 10% do garçom: o cliente aceitou pagar */
   taxaServico?: unknown;
+  /** envia para a cozinha/bar agora e cobra depois (o pedido fica "a pagar") */
+  pagarDepois?: unknown;
 }
 
 /** 10% do garçom sobre os itens (couver fora). */
@@ -113,8 +115,9 @@ export async function confirmarPagamento(db: Db, u: Usuario, c: Confirmacao, ago
   const existente = await pedidoPorChave(db, chave);
   if (existente) return { pedido: existente, duplicado: true };
 
-  const dividido = Array.isArray(c.pagamentos) && c.pagamentos.length > 0;
-  if (!dividido && !ehFormaPagamento(c.formaPagamento)) throw new ErroRegra('Informe a forma de pagamento.');
+  const depois = c.pagarDepois === true;
+  const dividido = !depois && Array.isArray(c.pagamentos) && c.pagamentos.length > 0;
+  if (!depois && !dividido && !ehFormaPagamento(c.formaPagamento)) throw new ErroRegra('Informe a forma de pagamento.');
   const mesa = await mesaAtiva(db, c.mesaId);
   const itens = Array.isArray(c.itens) ? c.itens : [];
   const combosPedidos = listaCombos(c.combos);
@@ -131,16 +134,17 @@ export async function confirmarPagamento(db: Db, u: Usuario, c: Confirmacao, ago
     if (e instanceof ErroPedido) throw new ErroRegra(e.message);
     throw e;
   }
-  const taxa = c.taxaServico === true ? taxaDoPedido(final.linhas, produtosPedido) : 0;
+  const taxa = !depois && c.taxaServico === true ? taxaDoPedido(final.linhas, produtosPedido) : 0;
   const totalCobrar = final.totalCentavos + taxa;
-  let partes;
-  try {
-    partes = validarPartes(dividido ? c.pagamentos : [{ forma: c.formaPagamento, valorCentavos: totalCobrar }], totalCobrar);
-  } catch (e) {
-    if (e instanceof ErroPagamento) throw new ErroRegra(e.message);
-    throw e;
-  }
-  const forma = formaDoPedido(partes);
+  let partes: ReturnType<typeof validarPartes> = [];
+  if (!depois)
+    try {
+      partes = validarPartes(dividido ? c.pagamentos : [{ forma: c.formaPagamento, valorCentavos: totalCobrar }], totalCobrar);
+    } catch (e) {
+      if (e instanceof ErroPagamento) throw new ErroRegra(e.message);
+      throw e;
+    }
+  const forma = depois ? A_PAGAR : formaDoPedido(partes);
   const observacao = typeof c.observacao === 'string' && c.observacao.trim() ? c.observacao.trim().slice(0, 300) : null;
   const cliente = nomeCliente(c.cliente);
 
@@ -154,7 +158,8 @@ export async function confirmarPagamento(db: Db, u: Usuario, c: Confirmacao, ago
         totalCentavos: totalCobrar,
         taxaServicoCentavos: taxa,
         formaPagamento: forma,
-        pagoEm: agora,
+        pagoEm: agora, // no "a pagar" vira a hora da cobrança
+        status: depois ? 'aberto' : 'pago',
         dataOperacional: dataOperacional(agora, FUSO, VIRADA),
         divergenciaPreco: final.divergencia,
         observacao,
@@ -164,7 +169,7 @@ export async function confirmarPagamento(db: Db, u: Usuario, c: Confirmacao, ago
       .returning();
     if (!p) return null; // outro envio com a mesma chave chegou primeiro
     await tx.insert(schema.pedidoItens).values(final.linhas.map((l) => ({ pedidoId: p.id, ...l })));
-    await tx.insert(schema.pedidoPagamentos).values(partes.map((x) => ({ pedidoId: p.id, ...x })));
+    if (partes.length) await tx.insert(schema.pedidoPagamentos).values(partes.map((x) => ({ pedidoId: p.id, ...x })));
     await baixarEstoque(tx as unknown as Db, unidadesDoEstoque(final.linhas), p.id, p.numero, u.id);
     // setor só com itens que saem direto (cerveja, refrigerante...): já nasce entregue e não entra no painel
     const soDireto = (s: string) => final.linhas.filter((l) => l.setor === s).every((l) => diretos.has(l.produtoId));
@@ -174,7 +179,15 @@ export async function confirmarPagamento(db: Db, u: Usuario, c: Confirmacao, ago
       ),
     );
     const tx2 = tx as unknown as Db;
-    await registrar(tx2, {
+    if (depois)
+      await registrar(tx2, {
+        tipo: 'enviado_sem_pagamento',
+        pedidoId: p.id,
+        usuarioId: u.id,
+        descricao: `Pedido #${p.numero} · ${nomeLocal(mesa.numero).toLowerCase()}${cliente ? ` (${cliente})` : ''} · ${reais(p.totalCentavos)} enviado por ${u.nome} sem cobrar: a pagar`,
+        dados: { totalCentavos: p.totalCentavos, chave },
+      });
+    else await registrar(tx2, {
       tipo: 'pagamento_confirmado',
       pedidoId: p.id,
       usuarioId: u.id,
@@ -195,6 +208,49 @@ export async function confirmarPagamento(db: Db, u: Usuario, c: Confirmacao, ago
   const pedido = await pedidoPorChave(db, chave);
   if (!pedido) throw new ErroRegra('Não foi possível registrar o pedido. Tente de novo.', 500);
   return { pedido, duplicado: !criado };
+}
+
+/** Cobra um pedido que foi enviado ao preparo sem pagamento. Repetir a cobrança não cobra duas vezes. */
+export async function pagarPedido(db: Db, u: Usuario, pedidoId: string, c: { formaPagamento?: unknown; pagamentos?: unknown }, agora = new Date()) {
+  if (!/^[0-9a-f-]{36}$/i.test(pedidoId)) throw new ErroRegra('Pedido não encontrado.', 404);
+  const [p] = await db.select().from(schema.pedidos).where(eq(schema.pedidos.id, pedidoId));
+  if (!p) throw new ErroRegra('Pedido não encontrado.', 404);
+  if (p.status === 'pago') return { pedido: await detalhePedido(db, p.id), duplicado: true };
+  if (p.status !== 'aberto') throw new ErroRegra('Este pedido foi cancelado.', 409);
+  const valor = p.totalCentavos - p.itensCanceladosCentavos;
+  const dividido = Array.isArray(c.pagamentos) && c.pagamentos.length > 0;
+  if (!dividido && !ehFormaPagamento(c.formaPagamento)) throw new ErroRegra('Informe a forma de pagamento.');
+  let partes;
+  try {
+    partes = validarPartes(dividido ? c.pagamentos : [{ forma: c.formaPagamento, valorCentavos: valor }], valor);
+  } catch (e) {
+    if (e instanceof ErroPagamento) throw new ErroRegra(e.message);
+    throw e;
+  }
+  // com itens cancelados, as partes somam o que sobrou; gravamos na proporção do total do pedido
+  const partesTotal = valor === p.totalCentavos ? partes : partes.map((x, i) => ({ ...x, valorCentavos: i === partes.length - 1 ? p.totalCentavos - partes.slice(0, -1).reduce((a, y) => a + Math.round((y.valorCentavos * p.totalCentavos) / valor), 0) : Math.round((x.valorCentavos * p.totalCentavos) / valor) }));
+  const forma = formaDoPedido(partes);
+  const [mesa] = await db.select({ numero: schema.mesas.numero }).from(schema.mesas).where(eq(schema.mesas.id, p.mesaId));
+  const feito = await db.transaction(async (tx) => {
+    const r = await tx
+      .update(schema.pedidos)
+      .set({ status: 'pago', formaPagamento: forma, pagoEm: agora, dataOperacional: dataOperacional(agora, FUSO, VIRADA) })
+      .where(and(eq(schema.pedidos.id, p.id), eq(schema.pedidos.status, 'aberto')))
+      .returning({ id: schema.pedidos.id });
+    if (!r.length) return false; // outra cobrança chegou primeiro
+    await tx.insert(schema.pedidoPagamentos).values(partesTotal.map((x) => ({ pedidoId: p.id, ...x })));
+    await registrar(tx as unknown as Db, {
+      tipo: 'pagamento_confirmado',
+      pedidoId: p.id,
+      usuarioId: u.id,
+      descricao: `Pedido #${p.numero} · ${nomeLocal(mesa?.numero ?? 0).toLowerCase()}${p.cliente ? ` (${p.cliente})` : ''} · ${reais(valor)} ${partes.length === 1 ? `no ${nomeForma(forma)}` : `dividido em ${partes.length} (${partes.map((x) => `${nomeForma(x.forma)} ${reais(x.valorCentavos)}${x.pessoa ? ` ${x.pessoa}` : ''}`).join(', ')})`} cobrado depois por ${u.nome} (confirmação manual)`,
+      dados: { forma, totalCentavos: valor, partes },
+    });
+    return true;
+  });
+  const atual = await db.select({ status: schema.pedidos.status }).from(schema.pedidos).where(eq(schema.pedidos.id, p.id));
+  if (!feito && atual[0]?.status !== 'pago') throw new ErroRegra('Este pedido foi cancelado.', 409);
+  return { pedido: await detalhePedido(db, p.id), duplicado: !feito };
 }
 
 async function pedidoPorChave(db: Db, chave: string) {
@@ -236,7 +292,7 @@ export async function detalhePedido(db: Db, id: string) {
     itens,
     preparos,
     pagamentos: pagamentos.map(({ forma, valorCentavos, pessoa }) => ({ forma, valorCentavos, pessoa })),
-    situacao: pedido.status === 'pago' ? situacaoPedido(preparos.map((x) => ({ setor: x.setor as 'cozinha', status: x.status as StatusPreparo }))) : 'cancelado',
+    situacao: pedidoAtivo(pedido.status) ? situacaoPedido(preparos.map((x) => ({ setor: x.setor as 'cozinha', status: x.status as StatusPreparo }))) : 'cancelado',
     linhaDoTempo,
     solicitacaoPendente: solicitacoes.some((s) => s.status === 'pendente'),
   };
@@ -315,7 +371,7 @@ export async function listarPedidos(db: Db, f: FiltroPedidos) {
       /** o que vale em cada forma (conta dividida reparte o que foi cancelado) */
       valendoPorForma: valendoPorForma(pagamentosDe(p.id), p.totalCentavos, p.totalCentavos - p.itensCanceladosCentavos),
       preparos: prs.map((x) => ({ id: x.id, setor: x.setor, status: x.status, criadoEm: x.criadoEm, prontoEm: x.prontoEm, entregueEm: x.entregueEm })),
-      situacao: p.status === 'pago' ? situacaoPedido(prs.map((x) => ({ setor: x.setor as 'cozinha', status: x.status as StatusPreparo }))) : 'cancelado',
+      situacao: pedidoAtivo(p.status) ? situacaoPedido(prs.map((x) => ({ setor: x.setor as 'cozinha', status: x.status as StatusPreparo }))) : 'cancelado',
       solicitacaoPendente: comPendencia.has(p.id),
     };
   });

@@ -82,7 +82,7 @@ export const pedidos = pgTable(
     confirmacao: text('confirmacao').notNull().default('manual_garcom'),
     pagoEm: momento('pago_em').notNull(),
     dataOperacional: text('data_operacional').notNull(), // AAAA-MM-DD do turno
-    status: text('status').notNull().default('pago'), // pago | cancelado | estornado
+    status: text('status').notNull().default('pago'), // pago | aberto (enviado ao preparo, a pagar) | cancelado | estornado
     estornoConferidoEm: momento('estorno_conferido_em'), // devolução feita na maquininha (ou em dinheiro) e conferida
     estornoConferidoPorId: uuid('estorno_conferido_por_id'),
     divergenciaPreco: boolean('divergencia_preco').notNull().default(false),

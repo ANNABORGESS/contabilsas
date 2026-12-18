@@ -15,6 +15,11 @@ export const NOME_FORMA: Record<FormaPagamento, string> = {
   dinheiro: 'Dinheiro',
 };
 
+/** Pedido que vale (vai para os painéis): pago, ou enviado para o preparo e ainda a pagar. */
+export const pedidoAtivo = (status: string) => status === 'pago' || status === 'aberto';
+/** Forma gravada no pedido enviado sem cobrar; troca pela forma real quando o garçom cobra. */
+export const A_PAGAR = 'a_pagar';
+
 export const MAX_QUANTIDADE = 99;
 
 /** Promoção valendo agora para um produto (combo de N unidades por um preço). */

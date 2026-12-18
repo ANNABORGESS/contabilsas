@@ -31,7 +31,7 @@ async function pedido(db: Db, id: string) {
 export async function solicitar(db: Db, u: Usuario, pedidoId: string, motivoBruto: unknown) {
   const motivo = regra(() => validarMotivo(motivoBruto));
   const p = await pedido(db, pedidoId);
-  if (p.status !== 'pago') throw new ErroRegra('Este pedido já foi cancelado ou estornado.', 409);
+  if (p.status !== 'pago' && p.status !== 'aberto') throw new ErroRegra('Este pedido já foi cancelado ou estornado.', 409);
   const [pendente] = await db.select().from(schema.solicitacoes).where(and(eq(schema.solicitacoes.pedidoId, p.id), eq(schema.solicitacoes.status, 'pendente')));
   if (pendente) return pendente;
   return db.transaction(async (tx) => {
@@ -47,17 +47,20 @@ export async function encerrar(db: Db, u: Usuario, pedidoId: string, motivoBruto
   const p = await pedido(db, pedidoId);
   regra(() => conferirEncerramento(u.papel, p.status));
   const prs = await db.select().from(schema.preparos).where(eq(schema.preparos.pedidoId, p.id));
-  const tipo = tipoEncerramento(prs.map((x) => x.status as StatusPreparo));
+  const preparado = tipoEncerramento(prs.map((x) => x.status as StatusPreparo));
+  // ainda a pagar: não houve cobrança, então é sempre cancelamento (nada a devolver)
+  const semPagamento = p.status === 'aberto';
+  const tipo = semPagamento ? 'cancelado' : preparado;
   const agora = new Date();
   await db.transaction(async (tx) => {
     const r = await tx
       .update(schema.pedidos)
       .set({ status: tipo, encerradoPorId: u.id, encerradoEm: agora, motivoEncerramento: motivo })
-      .where(and(eq(schema.pedidos.id, p.id), eq(schema.pedidos.status, 'pago')))
+      .where(and(eq(schema.pedidos.id, p.id), eq(schema.pedidos.status, p.status)))
       .returning({ id: schema.pedidos.id });
     if (!r.length) throw new ErroRegra('Este pedido já foi cancelado ou estornado.', 409);
     // cancelamento (nada preparado): o que ainda valia volta para o estoque
-    if (tipo === 'cancelado') {
+    if (preparado === 'cancelado') {
       const itens = await tx.select().from(schema.pedidoItens).where(eq(schema.pedidoItens.pedidoId, p.id));
       await devolverEstoque(tx as unknown as Db, itens.map((i) => ({ produtoId: i.produtoId, quantidade: (i.quantidade - i.quantidadeCancelada) * i.unidades })), p.id, p.numero, u.id);
     }
@@ -74,7 +77,7 @@ export async function encerrar(db: Db, u: Usuario, pedidoId: string, motivoBruto
       tipo: tipo === 'cancelado' ? 'pedido_cancelado' : 'pedido_estornado',
       pedidoId: p.id,
       usuarioId: u.id,
-      descricao: `${NOME_ENCERRAMENTO[tipo]} do pedido #${p.numero} (${reais(p.totalCentavos)}) autorizado por ${u.nome}: ${motivo}. Devolver o valor na maquininha.`,
+      descricao: `${NOME_ENCERRAMENTO[tipo]} do pedido #${p.numero} (${reais(p.totalCentavos)}) autorizado por ${u.nome}: ${motivo}.${semPagamento ? ' O pedido ainda não tinha sido pago: nada a devolver.' : ' Devolver o valor na maquininha.'}`,
       dados: { solicitacaoId: solicitacaoId ?? null },
     });
   });
@@ -125,12 +128,12 @@ export async function cancelarItem(db: Db, u: Usuario, pedidoId: string, itemId:
       tipo: 'item_cancelado',
       pedidoId: p.id,
       usuarioId: u.id,
-      descricao: `${NOME_ENCERRAMENTO[tipoItem]} de ${q}× ${item.nome} do pedido #${p.numero} (${reais(valor)}) autorizado por ${u.nome}: ${motivo}. Devolver ${reais(valor)} na maquininha.`,
+      descricao: `${NOME_ENCERRAMENTO[tipoItem]} de ${q}× ${item.nome} do pedido #${p.numero} (${reais(valor)}) autorizado por ${u.nome}: ${motivo}.${p.status === 'aberto' ? ' Pedido ainda a pagar: o valor sai da conta.' : ` Devolver ${reais(valor)} na maquininha.`}`,
       dados: { itemId: item.id, quantidade: q, valorCentavos: valor },
     });
     // nada mais valendo: o pedido inteiro fica encerrado
     if (!itens.some((i) => restanteDepois(i) > 0)) {
-      const tipo = tipoEncerramento(prs.map((x) => x.status as StatusPreparo));
+      const tipo = p.status === 'aberto' ? 'cancelado' : tipoEncerramento(prs.map((x) => x.status as StatusPreparo));
       await tx.update(schema.pedidos).set({ status: tipo, encerradoPorId: u.id, encerradoEm: agora, motivoEncerramento: motivo }).where(eq(schema.pedidos.id, p.id));
       await tx
         .update(schema.solicitacoes)
