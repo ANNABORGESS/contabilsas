@@ -40,6 +40,7 @@ interface MesaTurno {
   abertos: number;
   aPagar?: number;
   aPagarCentavos?: number;
+  pagaDepois?: boolean;
 }
 interface Pronto {
   id: string;
@@ -386,7 +387,7 @@ export default function AppGarcom({ usuario }: { usuario: { id: string; nome: st
   if (tela.t === 'pagamento' && tentativa) {
     return (
       <div className="tema-escuro garcom-viking" onPointerDown={liberarSom}>
-        <TelaPagamento tentativa={tentativa} atualizar={setTentativa} voltar={desistirDoPagamento} enviado={aposEnvio} />
+        <TelaPagamento tentativa={tentativa} atualizar={setTentativa} voltar={desistirDoPagamento} enviado={aposEnvio} podePagarDepois={!!mesaPorId.get(tentativa.mesaId)?.pagaDepois} />
       </div>
     );
   }
@@ -1014,7 +1015,7 @@ const MAX_ADICIONAIS_COMBO = 10;
 
 const emReais = (c: number) => (c / 100).toFixed(2).replace('.', ',');
 
-function TelaPagamento({ tentativa, atualizar, voltar, enviado }: { tentativa: Tentativa; atualizar: (t: Tentativa) => void; voltar: () => void; enviado: (p: DetalhePedido, dup: boolean) => void }) {
+function TelaPagamento({ tentativa, atualizar, voltar, enviado, podePagarDepois }: { tentativa: Tentativa; atualizar: (t: Tentativa) => void; voltar: () => void; enviado: (p: DetalhePedido, dup: boolean) => void; podePagarDepois: boolean }) {
   const { previa, forma } = tentativa;
   const taxaPossivel = previa.taxaServicoCentavos ?? 0;
   const taxa = tentativa.semTaxa ? 0 : taxaPossivel;
@@ -1221,7 +1222,11 @@ function TelaPagamento({ tentativa, atualizar, voltar, enviado }: { tentativa: T
             {falhouRede && <div style={{ marginTop: 6, color: 'var(--texto)' }}>Pode tentar de novo com segurança: o mesmo pagamento não vira dois pedidos.</div>}
           </Aviso>
         )}
-        <Aviso tipo="info">Cobre agora e confirme, ou toque em <b>Enviar e cobrar depois</b>: o pedido vai na hora para a cozinha e o bar e fica <b>A pagar</b> na mesa.</Aviso>
+        {podePagarDepois ? (
+          <Aviso tipo="info">Esta mesa pode pagar depois: toque em <b>Enviar e cobrar depois</b> e o pedido vai na hora para a cozinha e o bar, ficando <b>A pagar</b> na mesa.</Aviso>
+        ) : (
+          <Aviso tipo="info">O pedido só vai para a cozinha e o bar depois que você confirmar o pagamento aprovado.</Aviso>
+        )}
       </main>
       <div className="barra-acao">
         <div className="barra-dupla">
@@ -1238,9 +1243,11 @@ function TelaPagamento({ tentativa, atualizar, voltar, enviado }: { tentativa: T
                       : 'Escolha a forma de cada parte'
                     : 'Pagamento confirmado'}
           </button>
-          <button className="btn grande bloco enviar-depois" disabled={enviando || (noBalcao && !nomeOk)} onClick={() => void enviar(true)}>
-            {enviando ? 'Enviando…' : '📤 Enviar e cobrar depois'}
-          </button>
+          {podePagarDepois && (
+            <button className="btn grande bloco enviar-depois" disabled={enviando || (noBalcao && !nomeOk)} onClick={() => void enviar(true)}>
+              {enviando ? 'Enviando…' : '📤 Enviar e cobrar depois'}
+            </button>
+          )}
         </div>
       </div>
       {confirmar && pagamentoOk && (

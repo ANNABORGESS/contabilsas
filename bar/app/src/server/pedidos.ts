@@ -20,6 +20,7 @@ import { combosParaPedido, promocoesParaPedido } from './promocoes';
 import { ErroCombo, linhasDosCombos, type Combo, type ComboSolicitado } from '@/domain/combo';
 import type { PromocaoVigente } from '@/domain/pedido';
 import { TAXA_SERVICO_LIGADA, taxaServico } from '@/domain/servico';
+import { mesasPagarDepois } from './pagarDepois';
 
 /** Unidades que saem do estoque: no combo da promoção cada item leva várias (2 Original). */
 export const unidadesDoEstoque = <L extends { produtoId: string; nome: string; quantidade: number; unidades?: number }>(linhas: L[]) =>
@@ -119,6 +120,7 @@ export async function confirmarPagamento(db: Db, u: Usuario, c: Confirmacao, ago
   const dividido = !depois && Array.isArray(c.pagamentos) && c.pagamentos.length > 0;
   if (!depois && !dividido && !ehFormaPagamento(c.formaPagamento)) throw new ErroRegra('Informe a forma de pagamento.');
   const mesa = await mesaAtiva(db, c.mesaId);
+  if (depois && !(await mesasPagarDepois(db)).includes(mesa.numero)) throw new ErroRegra(`${nomeLocal(mesa.numero)} paga na hora: escolha a forma de pagamento.`, 409);
   const itens = Array.isArray(c.itens) ? c.itens : [];
   const combosPedidos = listaCombos(c.combos);
   // combo cobrado pouco antes do fim do happy hour ainda vale ao confirmar

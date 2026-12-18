@@ -7,6 +7,7 @@ import { horaLocal } from '@/domain/turno';
 import { ordemLocal } from '@/domain/mesas';
 import { FUSO } from './config';
 import { listarPedidos, type PedidoLista } from './pedidos';
+import { mesasPagarDepois } from './pagarDepois';
 
 export function paraRelatorio(lista: PedidoLista[]): PedidoRel[] {
   return lista.map((p) => ({
@@ -38,11 +39,12 @@ export async function relatorio(db: Db, de: string, ate: string) {
  * Relatórios). O total do turno por forma de pagamento vem à parte.
  */
 export async function mesasDoTurno(db: Db, data: string) {
-  const [mesas, pedidos, aPagar] = await Promise.all([
+  const [mesas, pedidos, aPagar, comPagarDepois] = await Promise.all([
     db.select().from(schema.mesas).where(eq(schema.mesas.ativa, true)).orderBy(schema.mesas.numero),
     listarPedidos(db, { de: data, ate: data, limite: 5000 }),
     // enviados ao preparo e ainda sem pagamento: ficam na mesa até cobrar, de qualquer dia
     listarPedidos(db, { status: 'aberto', limite: 500 }),
+    mesasPagarDepois(db),
   ]);
   const pendente = (st: string) => st === 'novo' || st === 'preparando' || st === 'pronto';
   const pagos = pedidos.filter((p) => p.status === 'pago');
@@ -72,6 +74,8 @@ export async function mesasDoTurno(db: Db, data: string) {
         /** quanto falta cobrar (pedidos enviados sem pagamento) */
         aPagarCentavos: conta.filter((p) => p.status === 'aberto').reduce((a, p) => a + p.liquidoCentavos, 0),
         aPagar: conta.filter((p) => p.status === 'aberto').length,
+        /** esta mesa pode enviar sem cobrar e pagar depois */
+        pagaDepois: comPagarDepois.includes(m.numero),
       };
     }),
     turno: { totalCentavos: pagos.reduce((a, p) => a + p.liquidoCentavos, 0), porForma: porFormaDe(pagos) },
