@@ -63,11 +63,31 @@ export function useVersao(): number {
     abrir();
     const avancar = () => setN((x) => x + 1);
     ouvintes.add(avancar);
-    // se a conexão em tempo real cair, ainda atualiza a cada 10 s
-    const t = setInterval(() => !conectado && avancar(), 10000);
+    // se a conexão em tempo real cair, atualiza a cada 10 s; mesmo "conectado", confere a cada
+    // 15 s (tablet que dormiu ou rede que segurou a conexão sem avisar não deixa pedido parado)
+    let ciclos = 0;
+    const t = setInterval(() => {
+      ciclos++;
+      if (fonte && fonte.readyState === EventSource.CLOSED) {
+        fonte = null; // o navegador desistiu (erro do servidor): abre de novo
+        conectado = false;
+        abrir();
+      }
+      if (!conectado || ciclos % 3 === 0) avancar();
+    }, 5000);
+    // tela voltou (tablet acordou, aba reaberta, Wi-Fi voltou): busca na hora
+    const acordou = () => {
+      if (document.visibilityState === 'visible') avancar();
+    };
+    document.addEventListener('visibilitychange', acordou);
+    window.addEventListener('focus', acordou);
+    window.addEventListener('online', acordou);
     return () => {
       ouvintes.delete(avancar);
       clearInterval(t);
+      document.removeEventListener('visibilitychange', acordou);
+      window.removeEventListener('focus', acordou);
+      window.removeEventListener('online', acordou);
     };
   }, []);
   return n;
